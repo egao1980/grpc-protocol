@@ -44,7 +44,20 @@ Server (TLS accept loop, [`grpc-backend-http2`](https://github.com/egao1980/grpc
  :credentials (list :ssl :cert #p"cert.pem" :key #p"key.pem"))
 ```
 
-Accept-side streams are `grpc-stream`: `grpc-send` / `grpc-recv` / `grpc-close`.
+Accept-side streams are `grpc-accept-stream` (a `grpc-stream`): `grpc-send` / `grpc-recv` / `grpc-close`.
+
+Request metadata (**0.3.0**): `grpc-accept-stream-metadata` on the stream a handler gets.
+An alist in wire order, lower-case names, repeated keys kept, `-bin` values as octets;
+`content-type`, `te`, `content-length`, `grpc-*` and pseudo-headers left out.
+Backends build it with `parse-grpc-metadata`.
+
+```lisp
+(lambda (request stream)
+  (let ((md (grpc-protocol:grpc-accept-stream-metadata stream)))
+    (grpc-protocol:grpc-metadata-value md "authorization")   ; first value or NIL
+    (grpc-protocol:grpc-metadata-values md "x-tag")          ; all values
+    request))
+```
 No h2c / `:insecure` on the http2 backend.
 
 `:compression` on `grpc-connect` / `grpc-call` / `grpc-stream` is `:gzip` or

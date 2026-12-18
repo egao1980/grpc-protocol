@@ -45,6 +45,11 @@
            #:grpc-method-handler-function
            #:make-grpc-method-handler
            #:find-grpc-method-handler
-           #:grpc-method-kind-p))
+           #:grpc-method-kind-p
+           #:grpc-accept-stream
+           #:grpc-accept-stream-metadata
+           #:parse-grpc-metadata
+           #:grpc-metadata-value
+           #:grpc-metadata-values))
 
 (in-package #:grpc-protocol)

@@ -33,6 +33,69 @@
    (method :initarg :method :reader grpc-stream-method)
    (closed-p :initform nil :accessor grpc-stream-closed-p)))
 
+(defclass grpc-accept-stream (grpc-stream)
+  ((metadata :initarg :metadata :initform nil :reader grpc-accept-stream-metadata))
+  (:documentation
+   "Server side of one incoming call (0.3.0). A server handler gets it as its
+stream argument; backends make their accept streams of this class.
+GRPC-ACCEPT-STREAM-METADATA is the call's request metadata as
+PARSE-GRPC-METADATA returns it: an alist ((name . value) ...) in wire order,
+lower-case names, a repeated key repeated, octets for names ending in -bin,
+strings otherwise. NIL when the call carried none."))
+
+(defun %reserved-metadata-name-p (key)
+  (or (zerop (length key))
+      (char= (char key 0) #\:)
+      (member key '("content-type" "te" "content-length") :test #'string=)
+      (and (>= (length key) 5) (string= "grpc-" key :end2 5))))
+
+(defun %binary-metadata-name-p (key)
+  (let ((n (length key)))
+    (and (> n 4) (string= "-bin" key :start2 (- n 4)))))
+
+(defun %decode-binary-metadata (key value)
+  (handler-case
+      (coerce (encoding-protocol:decode (string-trim " " value) :encoding :base64)
+              '(vector (unsigned-byte 8)))
+    (error (e)
+      (error 'grpc-error
+             :status :invalid-argument
+             :message (format nil "metadata ~A is not base64: ~A" key e)))))
+
+(defun parse-grpc-metadata (headers)
+  "Request metadata from HEADERS, the raw (name . value) pairs of an incoming
+call in wire order (NAME a string or symbol, VALUE a string). Names are
+lower-cased; a repeated name stays repeated. Values of names ending in -bin
+are base64-decoded to octets (padded or not); others stay strings. Left out:
+HTTP/2 pseudo-headers (:path ...), content-type, te, content-length and every
+grpc-* name (the transport's own). Signals GRPC-ERROR :INVALID-ARGUMENT for a
+-bin value that is not base64."
+  (declare (type list headers))
+  (loop for (name . value) in headers
+        for key = (string-downcase (string name))
+        unless (%reserved-metadata-name-p key)
+          collect (cons key (if (%binary-metadata-name-p key)
+                                (%decode-binary-metadata key value)
+                                value))))
+
+(defun grpc-metadata-values (metadata name)
+  "Every value of NAME in METADATA (a PARSE-GRPC-METADATA alist), in wire
+order. NAME is a string or symbol, compared case-insensitively."
+  (declare (type list metadata))
+  (let ((key (string name)))
+    (loop for (k . v) in metadata
+          when (string-equal k key)
+            collect v)))
+
+(defun grpc-metadata-value (metadata name)
+  "The first value of NAME in METADATA, or NIL. Second value: T when NAME is
+present. NAME as for GRPC-METADATA-VALUES."
+  (declare (type list metadata))
+  (let ((cell (assoc (string name) metadata :test #'string-equal)))
+    (if cell
+        (values (cdr cell) t)
+        (values nil nil))))
+
 (defvar *grpc-backend* nil
   "Current gRPC backend. Load grpc-backend-native to bind.")
 
@@ -143,7 +206,9 @@ FUNCTION:
   :unary          (lambda (request accept-stream) → response)
   :server-stream  (lambda (request accept-stream)) — send with GRPC-SEND
   :client-stream  (lambda (accept-stream)) — recv until :eof, then send
-  :bidi           (lambda (accept-stream)) — send/recv freely"))
+  :bidi           (lambda (accept-stream)) — send/recv freely
+ACCEPT-STREAM is a GRPC-ACCEPT-STREAM: GRPC-ACCEPT-STREAM-METADATA reads the
+call's request metadata (0.3.0)."))
 
 (defmethod initialize-instance :after ((handler grpc-method-handler) &key)
   (let ((kind (grpc-method-handler-kind handler)))
@@ -207,6 +272,8 @@ FUNCTION:
    "Accept gRPC over TLS. HANDLERS is a list of GRPC-METHOD-HANDLER,
 a hash-table, or a function of method → handler.
 CREDENTIALS is (:ssl :cert path :key path) — no h2c / :insecure.
+The stream each handler gets is a GRPC-ACCEPT-STREAM carrying the call's
+request metadata (0.3.0).
 Returns a GRPC-SERVER."))
 
 (defgeneric backend-grpc-stop (server &key)
