@@ -198,3 +198,71 @@
                    "/pkg.Svc/Ping")))
         (grpc-protocol:grpc-stop s)
         (ok (not (grpc-protocol:grpc-server-running-p s)))))))
+
+;;; grpc-protocol#9: server handlers read the incoming call's metadata.
+
+(defun %octets (&rest bytes)
+  (coerce bytes '(vector (unsigned-byte 8))))
+
+(deftest parse-grpc-metadata-shape
+  (let ((md (grpc-protocol:parse-grpc-metadata
+             '((":path" . "/pkg.Svc/Ping")
+               ("content-type" . "application/grpc")
+               ("te" . "trailers")
+               ("content-length" . "8")
+               ("grpc-timeout" . "5S")
+               ("grpc-accept-encoding" . "gzip")
+               ("Authorization" . "Bearer a")
+               ("x-k" . "1")
+               (:x-k . "2")
+               ("user-agent" . "ua")
+               ("trace-bin" . "AQID")
+               ("trace-bin" . "AQIDBA==")))))
+    (ok (equalp `(("authorization" . "Bearer a")
+                  ("x-k" . "1")
+                  ("x-k" . "2")
+                  ("user-agent" . "ua")
+                  ("trace-bin" . ,(%octets 1 2 3))
+                  ("trace-bin" . ,(%octets 1 2 3 4)))
+                md)
+        "reserved headers left out, names lower-cased, repeats kept, -bin decoded")
+    (ok (typep (cdr (assoc "trace-bin" md :test #'string=))
+               '(vector (unsigned-byte 8))))
+    (ok (stringp (cdr (assoc "x-k" md :test #'string=)))))
+  (ok (null (grpc-protocol:parse-grpc-metadata nil)))
+  (ok (signals (grpc-protocol:parse-grpc-metadata '(("x-bin" . "not base64!")))
+               'grpc-protocol:grpc-error)))
+
+(deftest grpc-metadata-readers
+  (let ((md `(("authorization" . "Bearer a")
+              ("x-k" . "1")
+              ("x-k" . "2")
+              ("trace-bin" . ,(%octets 7)))))
+    (ok (equal "Bearer a" (grpc-protocol:grpc-metadata-value md "authorization")))
+    (ok (equal "Bearer a" (grpc-protocol:grpc-metadata-value md :authorization))
+        "a symbol names the key")
+    (ok (equal "Bearer a" (grpc-protocol:grpc-metadata-value md "Authorization"))
+        "case-insensitive")
+    (ok (equal "1" (grpc-protocol:grpc-metadata-value md "x-k")) "first value")
+    (ok (equal '("1" "2") (grpc-protocol:grpc-metadata-values md "x-k")))
+    (ok (equalp (list (%octets 7)) (grpc-protocol:grpc-metadata-values md "trace-bin")))
+    (ok (equal '(nil nil)
+               (multiple-value-list (grpc-protocol:grpc-metadata-value md "missing"))))
+    (ok (equal '("Bearer a" t)
+               (multiple-value-list
+                (grpc-protocol:grpc-metadata-value md "authorization"))))
+    (ok (null (grpc-protocol:grpc-metadata-values md "missing")))))
+
+(deftest accept-stream-carries-metadata
+  (let ((s (make-instance 'grpc-protocol:grpc-accept-stream
+                          :channel nil
+                          :method "/pkg.Svc/Ping"
+                          :metadata '(("authorization" . "Bearer a")))))
+    (ok (typep s 'grpc-protocol:grpc-stream))
+    (ok (equal "/pkg.Svc/Ping" (grpc-protocol:grpc-stream-method s)))
+    (ok (equal "Bearer a"
+               (grpc-protocol:grpc-metadata-value
+                (grpc-protocol:grpc-accept-stream-metadata s) "authorization"))))
+  (ok (null (grpc-protocol:grpc-accept-stream-metadata
+             (make-instance 'grpc-protocol:grpc-accept-stream
+                            :channel nil :method "/x")))))
