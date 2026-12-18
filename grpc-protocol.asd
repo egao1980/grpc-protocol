@@ -1,8 +1,10 @@
 (defsystem "grpc-protocol"
-  :version "0.2.0"
+  :version "0.3.0"
   :description "CLOS gRPC protocol for cl-stack (not JSON-RPC)"
   :author "Nikolai Matiushev"
   :license "MIT"
+  :depends-on
+  ((:version "encoding-protocol" "0.13.0"))
   :serial t
   :pathname "src"
   :components ((:file "package")

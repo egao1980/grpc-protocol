@@ -43,6 +43,25 @@ PARSE-GRPC-METADATA returns it: an alist ((name . value) ...) in wire order,
 lower-case names, a repeated key repeated, octets for names ending in -bin,
 strings otherwise. NIL when the call carried none."))
 
+(defun %reserved-metadata-name-p (key)
+  (or (zerop (length key))
+      (char= (char key 0) #\:)
+      (member key '("content-type" "te" "content-length") :test #'string=)
+      (and (>= (length key) 5) (string= "grpc-" key :end2 5))))
+
+(defun %binary-metadata-name-p (key)
+  (let ((n (length key)))
+    (and (> n 4) (string= "-bin" key :start2 (- n 4)))))
+
+(defun %decode-binary-metadata (key value)
+  (handler-case
+      (coerce (encoding-protocol:decode (string-trim " " value) :encoding :base64)
+              '(vector (unsigned-byte 8)))
+    (error (e)
+      (error 'grpc-error
+             :status :invalid-argument
+             :message (format nil "metadata ~A is not base64: ~A" key e)))))
+
 (defun parse-grpc-metadata (headers)
   "Request metadata from HEADERS, the raw (name . value) pairs of an incoming
 call in wire order (NAME a string or symbol, VALUE a string). Names are
@@ -51,20 +70,31 @@ are base64-decoded to octets (padded or not); others stay strings. Left out:
 HTTP/2 pseudo-headers (:path ...), content-type, te, content-length and every
 grpc-* name (the transport's own). Signals GRPC-ERROR :INVALID-ARGUMENT for a
 -bin value that is not base64."
-  (declare (ignore headers))
-  (error 'grpc-error :status :unimplemented :message "parse-grpc-metadata"))
+  (declare (type list headers))
+  (loop for (name . value) in headers
+        for key = (string-downcase (string name))
+        unless (%reserved-metadata-name-p key)
+          collect (cons key (if (%binary-metadata-name-p key)
+                                (%decode-binary-metadata key value)
+                                value))))
 
 (defun grpc-metadata-values (metadata name)
   "Every value of NAME in METADATA (a PARSE-GRPC-METADATA alist), in wire
 order. NAME is a string or symbol, compared case-insensitively."
-  (declare (ignore metadata name))
-  (error 'grpc-error :status :unimplemented :message "grpc-metadata-values"))
+  (declare (type list metadata))
+  (let ((key (string name)))
+    (loop for (k . v) in metadata
+          when (string-equal k key)
+            collect v)))
 
 (defun grpc-metadata-value (metadata name)
   "The first value of NAME in METADATA, or NIL. Second value: T when NAME is
 present. NAME as for GRPC-METADATA-VALUES."
-  (declare (ignore metadata name))
-  (error 'grpc-error :status :unimplemented :message "grpc-metadata-value"))
+  (declare (type list metadata))
+  (let ((cell (assoc (string name) metadata :test #'string-equal)))
+    (if cell
+        (values (cdr cell) t)
+        (values nil nil))))
 
 (defvar *grpc-backend* nil
   "Current gRPC backend. Load grpc-backend-native to bind.")
